@@ -35,6 +35,7 @@ type CallContextType = {
   remoteStream: MediaStream | null;
   setVideoEnabled: (b: boolean) => void;
   setAudioEnabled: (b: boolean) => void;
+  getPeerConnection: () => RTCPeerConnection | null;
 };
 
 const CallContext = createContext<CallContextType | undefined>(undefined);
@@ -73,6 +74,8 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     callStatusRef.current = s;
     setCallStatus(s);
   };
+
+  const getPeerConnection = () => peerRef.current;
 
   // These just toggle the underlying tracks — no setState, safe to call anywhere.
   const setVideoEnabled = (enabled: boolean) => {
@@ -150,11 +153,15 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       remoteRef.current.getTracks().forEach((t) => t.stop());
       remoteRef.current = null;
     }
+    liveBytesSentRef.current = 0;
+    liveBytesReceivedRef.current = 0;
     // Defer state updates so they never fire during a render cycle
     // (snapshot callbacks can be called synchronously during React reconciliation).
     setTimeout(() => {
       setLocalStream(null);
       setRemoteStream(null);
+      setLiveBytesSent(0);
+      setLiveBytesReceived(0);
     }, 0);
   }
 
@@ -225,7 +232,9 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         }
       });
 
+      let prevSent = 0, prevReceived = 0;
       const statsInterval = setInterval(async () => {
+        if (pc.connectionState !== "connected") return;
         try {
           const stats = await pc.getStats();
           let s = 0, r = 0;
@@ -233,10 +242,16 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
             if (report.type === "outbound-rtp" && typeof (report as {bytesSent?: number}).bytesSent === "number") s += (report as {bytesSent: number}).bytesSent;
             if (report.type === "inbound-rtp" && typeof (report as {bytesReceived?: number}).bytesReceived === "number") r += (report as {bytesReceived: number}).bytesReceived;
           });
-          setLiveBytesSent(s);
-          setLiveBytesReceived(r);
+          // Only accumulate positive deltas (cumulative counters can reset on track restart)
+          const ds = Math.max(0, s - prevSent);
+          const dr = Math.max(0, r - prevReceived);
+          prevSent = s; prevReceived = r;
+          if (ds > 0 || dr > 0) {
+            setLiveBytesSent(prev => prev + ds);
+            setLiveBytesReceived(prev => prev + dr);
+          }
         } catch { /* ignore */ }
-      }, 1000);
+      }, 2000);
 
       // Auto-cancel after 30 seconds if callee hasn't accepted.
       const autoCancelTimer = setTimeout(async () => {
@@ -354,7 +369,9 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         }
       });
 
+      let prevSent = 0, prevReceived = 0;
       const statsInterval = setInterval(async () => {
+        if (pc.connectionState !== "connected") return;
         try {
           const stats = await pc.getStats();
           let s = 0, r = 0;
@@ -362,8 +379,13 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
             if (report.type === "outbound-rtp" && typeof (report as {bytesSent?: number}).bytesSent === "number") s += (report as {bytesSent: number}).bytesSent;
             if (report.type === "inbound-rtp" && typeof (report as {bytesReceived?: number}).bytesReceived === "number") r += (report as {bytesReceived: number}).bytesReceived;
           });
-          setLiveBytesSent(s);
-          setLiveBytesReceived(r);
+          const ds = Math.max(0, s - prevSent);
+          const dr = Math.max(0, r - prevReceived);
+          prevSent = s; prevReceived = r;
+          if (ds > 0 || dr > 0) {
+            setLiveBytesSent(prev => prev + ds);
+            setLiveBytesReceived(prev => prev + dr);
+          }
         } catch { /* ignore */ }
       }, 2000);
 
@@ -502,6 +524,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         remoteStream,
         setVideoEnabled,
         setAudioEnabled,
+        getPeerConnection,
       }}
     >
       {children}

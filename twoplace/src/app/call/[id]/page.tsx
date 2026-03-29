@@ -15,6 +15,7 @@ import MicOffIcon from "@mui/icons-material/MicOff";
 import LightbulbIcon from "@mui/icons-material/Lightbulb";
 import LightbulbOutlineIcon from "@mui/icons-material/LightbulbOutline";
 import CallEndIcon from "@mui/icons-material/CallEnd";
+import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
 
 const RESOLUTION_OPTIONS = [
   { label: "480p", width: 640, height: 480 },
@@ -24,12 +25,9 @@ const RESOLUTION_OPTIONS = [
 
 const FPS_OPTIONS = [15, 30, 60];
 
-// Realistic compressed bitrates (kbps) per resolution/fps combo
 function estimatedBitrateKbps(width: number, height: number, fps: number): number {
-  const pixels = width * height;
-  // Rough VP8/H264 compressed bitrate: ~0.07–0.1 bpp at 30fps
-  const bitsPerPixelPerFrame = 0.08;
-  return Math.round((pixels * bitsPerPixelPerFrame * fps) / 1000);
+  // Realistic VP8/H264 compressed bitrate
+  return Math.round((width * height * 0.07 * fps) / 1000);
 }
 
 export default function CallPage() {
@@ -50,6 +48,7 @@ export default function CallPage() {
     endCall,
     setVideoEnabled,
     setAudioEnabled,
+    getPeerConnection,
     liveBytesSent,
     liveBytesReceived,
   } = useCall();
@@ -69,23 +68,20 @@ export default function CallPage() {
         canceled: "Çağrı İptal Edildi",
         active: "Aktif Çağrı",
         duration: "Süre",
-        totalUsage: "Toplam Veri",
-        estimate: "Tahmini Bant Genişliği",
+        estimate: "Tahmini",
         resolution: "Çözünürlük",
-        fps: "FPS",
         timer: "Otomatik kapatma",
         plus1: "+1 dk",
         minus1: "-1 dk",
         left: "Kalan",
-        controls: "Kontroller",
         endCall: "Aramayı Bitir",
         ended: "Çağrı Sonlandı",
         glowOn: "Gece ışığını aç",
         glowOff: "Gece ışığını kapat",
         perMin: "/dk",
-        perHour: "/saat",
         noData: "Çağrı bulunamadı",
-        noDataBody: "Arkadaş listesinden çağrı başlatın.",
+        swapView: "Görüntü değiştir",
+        camOff: "Kamera kapalı",
       };
     }
     return {
@@ -97,27 +93,24 @@ export default function CallPage() {
       reject: "Decline",
       calling: "Calling...",
       waiting: "Waiting for the other person to accept.",
+      cancelCall: "Cancel Call",
+      canceled: "Call Canceled",
       active: "Active Call",
       duration: "Duration",
-      totalUsage: "Data Used",
-      estimate: "Est. Bandwidth",
+      estimate: "Est.",
       resolution: "Resolution",
-      fps: "FPS",
       timer: "Auto end timer",
       plus1: "+1 min",
       minus1: "-1 min",
-      left: "Remaining",
-      controls: "Controls",
+      left: "Left",
       endCall: "End Call",
       ended: "Call Ended",
       glowOn: "Night light on",
       glowOff: "Night light off",
       perMin: "/min",
-      perHour: "/hr",
       noData: "Call not found",
-      noDataBody: "Start a call from the friends list.",
-      cancelCall: "Cancel Call",
-      canceled: "Call Canceled",
+      swapView: "Swap view",
+      camOff: "Camera off",
     };
   }, [language]);
 
@@ -126,7 +119,7 @@ export default function CallPage() {
   useEffect(() => { liveBytesSentRef.current = liveBytesSent; }, [liveBytesSent]);
   useEffect(() => { liveBytesReceivedRef.current = liveBytesReceived; }, [liveBytesReceived]);
 
-  // Always subscribe to Firestore for this call so we have live data even on direct navigation
+  // Always subscribe to Firestore for this call
   const [firestoreCallData, setFirestoreCallData] = useState<CallRecord | null>(null);
   const [callWasCanceled, setCallWasCanceled] = useState(false);
   useEffect(() => {
@@ -141,23 +134,22 @@ export default function CallPage() {
 
   const activeCallData = callData ?? firestoreCallData;
 
-  // Video/audio state — separate from track enabled (toggle stops/restarts track)
   const [videoOn, setVideoOn] = useState(true);
   const [audioOn, setAudioOn] = useState(true);
   const [glowOn, setGlowOn] = useState(false);
   const [resolution, setResolution] = useState("720p");
   const [fps, setFps] = useState(30);
+  const [swapped, setSwapped] = useState(false); // true = remote in PiP, local in main
 
-  const localVideoRef = useRef<HTMLVideoElement | null>(null);
-  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  // Video refs — named for what they display, not which stream
+  const mainVideoRef = useRef<HTMLVideoElement | null>(null);
+  const pipVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const [callDuration, setCallDuration] = useState(0);
-
-  // Timer state synced via Firestore so both sides see the same countdown
   const [timerEnabled, setTimerEnabled] = useState(false);
   const [timerSeconds, setTimerSeconds] = useState(0);
 
-  // Cancel countdown shown to caller while waiting (mirrors the 30s server-side auto-cancel)
+  // Cancel countdown for caller
   const [cancelCountdown, setCancelCountdown] = useState(30);
   useEffect(() => {
     if (callStatus !== "calling") return;
@@ -168,16 +160,41 @@ export default function CallPage() {
     return () => clearInterval(id);
   }, [callStatus]);
 
-  // Wire video elements to streams
+  // Wire streams to video elements based on swap state
+  // main = remote (default), pip = local (default)
+  // swapped = main shows local, pip shows remote
   useEffect(() => {
-    if (localVideoRef.current) localVideoRef.current.srcObject = localStream ?? null;
+    if (!mainVideoRef.current) return;
+    mainVideoRef.current.srcObject = swapped ? (localStream ?? null) : (remoteStream ?? null);
+  }, [remoteStream, localStream, swapped]);
+
+  useEffect(() => {
+    if (!pipVideoRef.current) return;
+    pipVideoRef.current.srcObject = swapped ? (remoteStream ?? null) : (localStream ?? null);
+  }, [remoteStream, localStream, swapped]);
+
+  // Also wire on mount via ref callbacks
+  const setMainRef = useCallback((el: HTMLVideoElement | null) => {
+    mainVideoRef.current = el;
+    if (el) {
+      el.srcObject = swapped ? (localStream ?? null) : (remoteStream ?? null);
+    }
+  }, [swapped, localStream, remoteStream]);
+
+  const setPipRef = useCallback((el: HTMLVideoElement | null) => {
+    pipVideoRef.current = el;
+    if (el) {
+      el.srcObject = swapped ? (remoteStream ?? null) : (localStream ?? null);
+    }
+  }, [swapped, localStream, remoteStream]);
+
+  // Waiting screen video ref (caller preview)
+  const waitingVideoRef = useRef<HTMLVideoElement | null>(null);
+  useEffect(() => {
+    if (waitingVideoRef.current) waitingVideoRef.current.srcObject = localStream ?? null;
   }, [localStream]);
 
-  useEffect(() => {
-    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = remoteStream ?? null;
-  }, [remoteStream]);
-
-  // Call duration timer — driven by Firestore startedAt so both sides agree
+  // Call duration — driven by Firestore startedAt
   useEffect(() => {
     const startedAt = activeCallData?.startedAt;
     if (!startedAt) return;
@@ -188,19 +205,29 @@ export default function CallPage() {
     return () => clearInterval(id);
   }, [activeCallData?.startedAt]);
 
-  // Apply resolution/fps constraints to local video track
+  // Apply resolution/fps to the outgoing sender track (not just the local stream object)
   useEffect(() => {
-    const track = localStream?.getVideoTracks()[0];
-    if (!track || !videoOn) return;
+    if (!videoOn) return;
     const sel = RESOLUTION_OPTIONS.find((r) => r.label === resolution) ?? RESOLUTION_OPTIONS[1];
-    track.applyConstraints({
+    const constraints = {
       width: { ideal: sel.width },
       height: { ideal: sel.height },
       frameRate: { ideal: fps, max: fps },
-    }).catch(console.warn);
+    };
+    // Apply to local stream track
+    localStream?.getVideoTracks()[0]?.applyConstraints(constraints).catch(console.warn);
+    // Apply to the RTCPeerConnection sender track as well
+    const pc = getPeerConnection?.();
+    if (pc) {
+      pc.getSenders().forEach((sender) => {
+        if (sender.track?.kind === "video") {
+          sender.track.applyConstraints(constraints).catch(console.warn);
+        }
+      });
+    }
   }, [localStream, resolution, fps, videoOn]);
 
-  // Sync timer from Firestore (so both peers see the same countdown)
+  // Sync timer from Firestore
   useEffect(() => {
     const timerEnd = firestoreCallData?.timerEndsAt;
     if (!timerEnd) return;
@@ -226,26 +253,53 @@ export default function CallPage() {
       });
     }, 1000);
     return () => clearInterval(id);
-  }, [timerEnabled]); // only restart when enabled changes, not every tick
+  }, [timerEnabled]);
 
-  // Toggle video — actually stop/restart the track to free the camera indicator
-  const toggleVideo = useCallback(() => {
+  // Toggle video — stop track to release camera indicator light, restart on re-enable
+  const toggleVideo = useCallback(async () => {
     const next = !videoOn;
     setVideoOn(next);
-    setVideoEnabled(next);
-    if (localStream) {
-      localStream.getVideoTracks().forEach((t) => { t.enabled = next; });
+    if (!next) {
+      // Stop the track — this releases the camera hardware
+      setVideoEnabled(false);
+      localStream?.getVideoTracks().forEach((t) => { t.enabled = false; t.stop(); });
+    } else {
+      // Re-acquire camera
+      try {
+        const sel = RESOLUTION_OPTIONS.find((r) => r.label === resolution) ?? RESOLUTION_OPTIONS[1];
+        const newStream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: sel.width }, height: { ideal: sel.height }, frameRate: { ideal: fps } },
+          audio: false,
+        });
+        const newTrack = newStream.getVideoTracks()[0];
+        setVideoEnabled(true);
+        // Replace track in RTCPeerConnection sender
+        const pc = getPeerConnection?.();
+        if (pc) {
+          const sender = pc.getSenders().find((s) => s.track?.kind === "video");
+          if (sender) await sender.replaceTrack(newTrack);
+        }
+        // Replace track in localStream so the PiP updates
+        if (localStream) {
+          localStream.getVideoTracks().forEach((t) => localStream.removeTrack(t));
+          localStream.addTrack(newTrack);
+          // Trigger re-wire
+          if (pipVideoRef.current && !swapped) pipVideoRef.current.srcObject = localStream;
+          if (mainVideoRef.current && swapped) mainVideoRef.current.srcObject = localStream;
+        }
+      } catch (err) {
+        console.error("Failed to re-acquire camera", err);
+        setVideoOn(false);
+      }
     }
-  }, [videoOn, localStream, setVideoEnabled]);
+  }, [videoOn, localStream, resolution, fps, setVideoEnabled, getPeerConnection, swapped]);
 
-  // Toggle audio — mute/unmute
+  // Toggle audio
   const toggleAudio = useCallback(() => {
     const next = !audioOn;
     setAudioOn(next);
     setAudioEnabled(next);
-    if (localStream) {
-      localStream.getAudioTracks().forEach((t) => { t.enabled = next; });
-    }
+    localStream?.getAudioTracks().forEach((t) => { t.enabled = next; });
   }, [audioOn, localStream, setAudioEnabled]);
 
   const handleCancel = async () => {
@@ -271,26 +325,20 @@ export default function CallPage() {
     router.push("/dashboard");
   }, [activeCallData, endCall, router]);
 
-  // Add minutes to shared timer and persist to Firestore
   const adjustTimer = async (deltaSecs: number) => {
     if (!activeCallData?.id) return;
-    const current = timerSeconds + deltaSecs;
-    const clamped = Math.max(0, current);
+    const clamped = Math.max(0, timerSeconds + deltaSecs);
     const endsAt = Date.now() + clamped * 1000;
     setTimerSeconds(clamped);
     if (!timerEnabled) setTimerEnabled(true);
     await updateDoc(doc(db, "calls", activeCallData.id), { timerEndsAt: endsAt }).catch(console.warn);
   };
 
-  // Stats
   const totalMB = (liveBytesSent + liveBytesReceived) / (1024 * 1024);
-  const mbPerMin = callDuration > 60 ? totalMB / (callDuration / 60) : 0;
-
   const sel = RESOLUTION_OPTIONS.find((r) => r.label === resolution) ?? RESOLUTION_OPTIONS[1];
   const estKbps = estimatedBitrateKbps(sel.width, sel.height, fps);
   const estMBPerMin = (estKbps * 60) / (8 * 1024);
 
-  // Format seconds as HH:MM:SS or MM:SS
   const fmt = (s: number) => new Date(s * 1000).toISOString().substring(s >= 3600 ? 11 : 14, 19);
 
   // Guards
@@ -318,7 +366,7 @@ export default function CallPage() {
     }
     return (
       <div className="cp-shell">
-        <div className="cp-card"><p>{text.loading}</p></div>
+        <div className="cp-card"><p style={{ color: "#a7b4ce", margin: 0 }}>{text.loading}</p></div>
       </div>
     );
   }
@@ -344,7 +392,7 @@ export default function CallPage() {
         <div className="cp-card">
           <h2 className="cp-card-title">{text.calling}</h2>
           <p className="cp-card-sub">{text.waiting}</p>
-          <video ref={localVideoRef} autoPlay muted playsInline className="cp-waiting-video" />
+          <video ref={waitingVideoRef} autoPlay muted playsInline className="cp-waiting-video" />
           <div className="cp-row cp-row--center" style={{ marginTop: 16 }}>
             <button className="cp-btn cp-btn--reject" onClick={handleCancel}>
               {text.cancelCall} ({cancelCountdown}s)
@@ -357,15 +405,16 @@ export default function CallPage() {
       {callStatus === "accepted" && (
         <div className="cp-active">
 
-          {/* Header bar */}
+          {/* Header */}
           <div className="cp-header">
             <span className="cp-header-title">{text.active}</span>
-            <div className="cp-header-meta">
-              <span className="cp-pill">{text.duration}: {fmt(callDuration)}</span>
+            <div className="cp-header-pills">
+              <span className="cp-pill">{fmt(callDuration)}</span>
               <span className="cp-pill">{totalMB.toFixed(2)} MB</span>
+              <span className="cp-pill">{text.estimate} ~{estKbps}k · {estMBPerMin.toFixed(1)}{text.perMin}</span>
             </div>
             <button
-              className={`cp-glow-btn ${glowOn ? "cp-glow-btn--on" : ""}`}
+              className={`cp-icon-btn ${glowOn ? "cp-icon-btn--active" : ""}`}
               onClick={() => setGlowOn((v) => !v)}
               title={glowOn ? text.glowOff : text.glowOn}
             >
@@ -375,14 +424,40 @@ export default function CallPage() {
 
           {/* Video stage */}
           <div className={`cp-video-stage ${glowOn ? "cp-video-stage--glow" : ""}`}>
-            <video ref={remoteVideoRef} autoPlay playsInline className="cp-remote" />
-            <video ref={localVideoRef} autoPlay muted playsInline className={`cp-local ${!videoOn ? "cp-local--off" : ""}`} />
+            {/* Main video — remote by default */}
+            <video
+              ref={setMainRef}
+              autoPlay
+              playsInline
+              muted={swapped} // mute self when self is in main
+              className="cp-main-video"
+            />
+
+            {/* PiP — local by default. Click to swap. */}
+            <button
+              className="cp-pip-wrap"
+              onClick={() => setSwapped((v) => !v)}
+              title={text.swapView}
+            >
+              {(!swapped && !videoOn) ? (
+                <div className="cp-pip-off">{text.camOff}</div>
+              ) : (
+                <video
+                  ref={setPipRef}
+                  autoPlay
+                  playsInline
+                  muted={!swapped} // always mute local in pip
+                  className="cp-pip-video"
+                />
+              )}
+              <div className="cp-pip-swap-hint">
+                <SwapHorizIcon fontSize="inherit" />
+              </div>
+            </button>
           </div>
 
-          {/* Bottom panel */}
+          {/* Controls bar */}
           <div className="cp-bottom">
-
-            {/* Controls row */}
             <div className="cp-controls">
               <button
                 className={`cp-ctrl-btn ${!videoOn ? "cp-ctrl-btn--off" : ""}`}
@@ -400,14 +475,12 @@ export default function CallPage() {
               </button>
               <button className="cp-ctrl-btn cp-ctrl-btn--end" onClick={handleEnd}>
                 <CallEndIcon />
-                <span>{text.endCall}</span>
+                <span className="cp-ctrl-label">{text.endCall}</span>
               </button>
             </div>
 
-            {/* Settings row */}
+            {/* Settings */}
             <div className="cp-settings">
-
-              {/* Resolution + FPS */}
               <div className="cp-setting-group">
                 <label className="cp-setting-label">{text.resolution}
                   <select className="cp-select" value={resolution} onChange={(e) => setResolution(e.target.value)}>
@@ -419,12 +492,8 @@ export default function CallPage() {
                     {FPS_OPTIONS.map((f) => <option key={f} value={f}>{f}</option>)}
                   </select>
                 </label>
-                <p className="cp-est-bandwidth">
-                  {text.estimate}: ~{estKbps} kbps · {estMBPerMin.toFixed(1)} MB{text.perMin}
-                </p>
               </div>
 
-              {/* Timer */}
               <div className="cp-setting-group">
                 <label className="cp-timer-toggle">
                   <input type="checkbox" checked={timerEnabled} onChange={(e) => setTimerEnabled(e.target.checked)} />
@@ -440,7 +509,6 @@ export default function CallPage() {
                   </>
                 )}
               </div>
-
             </div>
           </div>
         </div>
@@ -475,20 +543,17 @@ export default function CallPage() {
           max-width: 480px;
           width: 90%;
         }
-
         .cp-card-title {
           margin: 0 0 8px;
           font-size: 1.35rem;
           font-weight: 700;
           color: #e5eefc;
         }
-
         .cp-card-sub {
           margin: 0;
           color: #a7b4ce;
           font-size: 0.95rem;
         }
-
         .cp-waiting-video {
           margin-top: 14px;
           width: 100%;
@@ -496,8 +561,6 @@ export default function CallPage() {
           border-radius: 10px;
           background: #000;
         }
-
-        /* Accept / Reject */
         .cp-btn {
           border: none;
           border-radius: 10px;
@@ -509,15 +572,10 @@ export default function CallPage() {
         .cp-btn--accept { background: #16a34a; color: #fff; }
         .cp-btn--reject { background: #dc2626; color: #fff; }
         .cp-btn--secondary { background: #1e293b; color: #e5eefc; margin-top: 14px; }
-
-        .cp-row {
-          display: flex;
-          gap: 10px;
-          flex-wrap: wrap;
-        }
+        .cp-row { display: flex; gap: 10px; flex-wrap: wrap; }
         .cp-row--center { justify-content: center; }
 
-        /* Active call layout — must fill the fixed shell entirely */
+        /* ── Active call ── */
         .cp-active {
           display: flex;
           flex-direction: column;
@@ -530,38 +588,38 @@ export default function CallPage() {
         .cp-header {
           display: flex;
           align-items: center;
-          gap: 10px;
-          padding: 10px 16px;
+          gap: 8px;
+          padding: 8px 12px;
           background: #0d1117;
           border-bottom: 1px solid #26344f;
           flex-shrink: 0;
+          flex-wrap: wrap;
         }
-
         .cp-header-title {
           font-weight: 700;
-          font-size: 0.9rem;
+          font-size: 0.85rem;
           color: #e5eefc;
           margin-right: auto;
+          white-space: nowrap;
         }
-
-        .cp-header-meta {
+        .cp-header-pills {
           display: flex;
-          gap: 6px;
+          gap: 5px;
+          flex-wrap: wrap;
+          align-items: center;
         }
-
         .cp-pill {
           background: #1e293b;
           border: 1px solid #26344f;
           border-radius: 999px;
-          padding: 3px 10px;
-          font-size: 0.78rem;
+          padding: 2px 9px;
+          font-size: 0.72rem;
           color: #a7b4ce;
           white-space: nowrap;
         }
-
-        .cp-glow-btn {
-          width: 32px;
-          height: 32px;
+        .cp-icon-btn {
+          width: 30px;
+          height: 30px;
           border-radius: 8px;
           border: 1px solid #26344f;
           background: #1e293b;
@@ -571,7 +629,7 @@ export default function CallPage() {
           cursor: pointer;
           flex-shrink: 0;
         }
-        .cp-glow-btn--on {
+        .cp-icon-btn--active {
           background: #facc15;
           border-color: #facc15;
           color: #0d1117;
@@ -585,32 +643,58 @@ export default function CallPage() {
           min-height: 0;
           overflow: hidden;
         }
-
         .cp-video-stage--glow {
           box-shadow: inset 0 0 0 4px #00ff99, 0 0 20px 6px #00ff99;
         }
-
-        .cp-remote {
+        .cp-main-video {
           width: 100%;
           height: 100%;
           object-fit: cover;
           display: block;
         }
 
-        .cp-local {
+        /* PiP */
+        .cp-pip-wrap {
           position: absolute;
           bottom: 12px;
           right: 12px;
-          width: clamp(100px, 22%, 200px);
-          aspect-ratio: 16 / 9;
+          width: clamp(90px, 20%, 180px);
+          aspect-ratio: 4 / 3;
           border-radius: 10px;
           border: 2px solid #00ff99;
-          object-fit: cover;
+          overflow: hidden;
           background: #1e293b;
+          cursor: pointer;
+          padding: 0;
+          display: block;
         }
-
-        .cp-local--off {
-          display: none;
+        .cp-pip-wrap:hover .cp-pip-swap-hint { opacity: 1; }
+        .cp-pip-video {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          display: block;
+        }
+        .cp-pip-off {
+          width: 100%;
+          height: 100%;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          font-size: 0.65rem;
+          color: #64748b;
+        }
+        .cp-pip-swap-hint {
+          position: absolute;
+          inset: 0;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          background: rgba(0,0,0,0.45);
+          color: #fff;
+          font-size: 1.4rem;
+          opacity: 0;
+          transition: opacity 0.15s;
         }
 
         /* Bottom panel */
@@ -618,24 +702,22 @@ export default function CallPage() {
           flex-shrink: 0;
           background: #0d1117;
           border-top: 1px solid #26344f;
-          padding: 12px 16px;
+          padding: 10px 12px;
           display: flex;
           flex-direction: column;
-          gap: 12px;
+          gap: 10px;
         }
-
-        /* Controls row */
         .cp-controls {
           display: flex;
           align-items: center;
-          gap: 10px;
+          gap: 8px;
           justify-content: center;
+          flex-wrap: wrap;
         }
-
         .cp-ctrl-btn {
           display: inline-flex;
           align-items: center;
-          gap: 6px;
+          gap: 5px;
           border: 1px solid #26344f;
           border-radius: 10px;
           background: #1e293b;
@@ -646,15 +728,12 @@ export default function CallPage() {
           font-weight: 600;
           transition: background 0.15s;
         }
-
         .cp-ctrl-btn:hover { background: #293548; }
-
         .cp-ctrl-btn--off {
           background: #3b1f1f;
           border-color: #7f1d1d;
           color: #fca5a5;
         }
-
         .cp-ctrl-btn--end {
           background: #dc2626;
           border-color: #dc2626;
@@ -662,77 +741,66 @@ export default function CallPage() {
           padding: 8px 18px;
         }
         .cp-ctrl-btn--end:hover { background: #b91c1c; }
+        .cp-ctrl-label { display: inline; }
 
-        /* Settings row */
+        /* Settings */
         .cp-settings {
           display: flex;
-          gap: 16px;
+          gap: 12px;
           flex-wrap: wrap;
         }
-
         .cp-setting-group {
           display: flex;
           flex-direction: column;
-          gap: 6px;
+          gap: 5px;
           flex: 1;
-          min-width: 160px;
+          min-width: 140px;
         }
-
         .cp-setting-label {
           display: flex;
           align-items: center;
-          gap: 8px;
-          font-size: 0.8rem;
+          gap: 7px;
+          font-size: 0.78rem;
           color: #a7b4ce;
           font-weight: 600;
         }
-
         .cp-select {
           background: #1e293b;
           border: 1px solid #26344f;
           border-radius: 6px;
           color: #e5eefc;
-          padding: 4px 8px;
-          font-size: 0.82rem;
+          padding: 3px 6px;
+          font-size: 0.78rem;
           flex: 1;
         }
-
-        .cp-est-bandwidth {
-          margin: 0;
-          font-size: 0.75rem;
-          color: #64748b;
-        }
-
         .cp-timer-toggle {
           display: flex;
           align-items: center;
           gap: 8px;
-          font-size: 0.82rem;
+          font-size: 0.78rem;
           color: #a7b4ce;
           cursor: pointer;
         }
-
         .cp-timer-display {
-          font-size: 1rem;
+          font-size: 0.95rem;
           font-weight: 700;
           color: #e5eefc;
-          letter-spacing: 0.05em;
         }
-
         .cp-adj-btn {
           background: #1e293b;
           border: 1px solid #26344f;
           border-radius: 6px;
           color: #e5eefc;
-          padding: 4px 10px;
-          font-size: 0.8rem;
+          padding: 3px 9px;
+          font-size: 0.78rem;
           cursor: pointer;
         }
         .cp-adj-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 
-        @media (max-width: 600px) {
+        @media (max-width: 480px) {
           .cp-settings { flex-direction: column; }
-          .cp-header-meta { display: none; }
+          .cp-ctrl-label { display: none; }
+          .cp-pip-wrap { width: 28vw; }
         }
       `}</style>
     </div>
