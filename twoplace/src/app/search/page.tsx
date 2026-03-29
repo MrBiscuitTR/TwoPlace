@@ -114,20 +114,21 @@ export default function SearchPage() {
 
   const sendRequest = async (toUser: UserProfile) => {
     if (!user) return;
-    const newRequestId = doc(collection(db, "friendRequests")).id;
-    await setDoc(doc(db, "friendRequests", newRequestId), {
-      id: newRequestId,
+    // Deterministic ID prevents duplicate requests and makes cancellation reliable.
+    const requestId = `${user.uid}_${toUser.uid}`;
+    await setDoc(doc(db, "friendRequests", requestId), {
+      id: requestId,
       fromUid: user.uid,
-      fromName: user.displayName,
+      fromName: user.displayName || user.username,
       toUid: toUser.uid,
-      toName: toUser.displayName,
+      toName: toUser.displayName || toUser.username,
       status: "pending",
-      sentAt: new Date(),
+      sentAt: serverTimestamp() as Timestamp,
     });
     setSentRequests((prev) => [
       ...prev,
       {
-        id: newRequestId,
+        id: requestId,
         fromUid: user.uid,
         fromName: user.displayName || user.username,
         toUid: toUser.uid,

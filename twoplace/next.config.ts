@@ -22,7 +22,7 @@ const nextConfig: NextConfig = {
       },
       {
         protocol: 'https',
-        hostname: 'twoplace.cagann.dev',
+        hostname: 'twoplace.cagancalidag.com',
         pathname: '/**',
       },
     ],

@@ -1,14 +1,40 @@
-//  lin/friends.ts
-import { db } from "@/lib/firebase";
+//  lib/friends.ts
+import { auth, db } from "@/lib/firebase";
 import {
   deleteDoc,
   doc,
   getDoc,
   setDoc,
   serverTimestamp,
-  updateDoc,
 } from "firebase/firestore";
 import { FriendRequest, UserProfile } from "@/lib/types";
+
+// ── helpers ────────────────────────────────────────────────────────────────
+
+async function getIdToken(): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error("Not authenticated");
+  return user.getIdToken();
+}
+
+async function apiFetch(path: string, body: Record<string, unknown>) {
+  const token = await getIdToken();
+  const res = await fetch(path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error((err as { error?: string }).error ?? `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+// ── public API ─────────────────────────────────────────────────────────────
 
 // Send a friend request or cancel an existing one.
 export async function toggleFriendRequest(
@@ -34,74 +60,22 @@ export async function toggleFriendRequest(
   }
 }
 
-// Reject a friend request.
+// Reject a friend request (recipient only — enforced by Firestore rules).
 export async function rejectRequest(requestId: string) {
   await deleteDoc(doc(db, "friendRequests", requestId));
 }
 
-// Accept a request and add both users to each other's friends map.
+// Accept a request — delegated to the server so the friends map is written
+// by a trusted principal, not by the client.
 export async function acceptRequest(request: FriendRequest) {
-  const { id, fromUid, toUid } = request;
-
-  await updateDoc(doc(db, "friendRequests", id), {
-    status: "accepted",
-  });
-
-  const fromUserRef = doc(db, "users", fromUid);
-  const toUserRef = doc(db, "users", toUid);
-
-  const fromUserDoc = await getDoc(fromUserRef);
-  const toUserDoc = await getDoc(toUserRef);
-
-  if (!fromUserDoc.exists() || !toUserDoc.exists()) return;
-
-  const fromUserData = fromUserDoc.data() as UserProfile;
-  const toUserData = toUserDoc.data() as UserProfile;
-
-  // Friends are stored as a uid -> true map.
-  const updatedFromFriends = {
-    ...(fromUserData.friends || {}),
-    [toUid]: true,
-  };
-  const updatedToFriends = {
-    ...(toUserData.friends || {}),
-    [fromUid]: true,
-  };
-
-  await updateDoc(fromUserRef, { friends: updatedFromFriends });
-  await updateDoc(toUserRef, { friends: updatedToFriends });
+  await apiFetch("/api/friends/accept", { requestId: request.id });
 }
 
-// Remove friendship from both sides.
+// Remove friendship from both sides — delegated to the server for the same
+// reason: clients must never write another user's friends map.
 export async function removeFriend(userUid: string, friendUid: string) {
-  const userRef = doc(db, "users", userUid);
-  const friendRef = doc(db, "users", friendUid);
-
-  const userSnap = await getDoc(userRef);
-  const friendSnap = await getDoc(friendRef);
-
-  if (!userSnap.exists() || !friendSnap.exists()) return;
-
-  const userData = userSnap.data() as UserProfile;
-  const friendData = friendSnap.data() as UserProfile;
-
-  const updatedUserFriends = { ...(userData.friends || {}) };
-  const updatedFriendFriends = { ...(friendData.friends || {}) };
-
-  delete updatedUserFriends[friendUid];
-  delete updatedFriendFriends[userUid];
-
-  await updateDoc(userRef, { friends: updatedUserFriends });
-  await updateDoc(friendRef, { friends: updatedFriendFriends });
-
-  // Also remove stale request docs in both directions.
-  const requestId1 = `${userUid}_${friendUid}`;
-  const requestId2 = `${friendUid}_${userUid}`;
-
-  await Promise.all([
-    deleteDoc(doc(db, "friendRequests", requestId1)).catch(() => {}),
-    deleteDoc(doc(db, "friendRequests", requestId2)).catch(() => {}),
-  ]);
+  // userUid is ignored — the server derives it from the verified ID token.
+  await apiFetch("/api/friends/remove", { friendUid });
 }
 
 // Check current request status between two users.
@@ -111,18 +85,12 @@ export async function getFriendRequestStatus(
 ): Promise<FriendRequest | null> {
   const requestRef = doc(db, "friendRequests", `${fromUid}_${toUid}`);
   const snap = await getDoc(requestRef);
-
-  if (snap.exists()) {
-    return snap.data() as FriendRequest;
-  } else {
-    return null;
-  }
+  return snap.exists() ? (snap.data() as FriendRequest) : null;
 }
 
 // Load friend profile documents by uid list.
 export async function fetchFriendProfiles(friendUIDs: string[]): Promise<UserProfile[]> {
   const profiles: UserProfile[] = [];
-
   for (const uid of friendUIDs) {
     const docRef = doc(db, "users", uid);
     const docSnap = await getDoc(docRef);
@@ -130,6 +98,5 @@ export async function fetchFriendProfiles(friendUIDs: string[]): Promise<UserPro
       profiles.push(docSnap.data() as UserProfile);
     }
   }
-
   return profiles;
 }

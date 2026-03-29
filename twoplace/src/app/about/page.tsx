@@ -15,7 +15,7 @@ const About = () => (
         <h1 id="twoplace-private-couple-video-call-app">TwoPlace – Private Couple Video Call App</h1>
         <p><strong>Author</strong>: Çağan Efe Çalıdağ<br />
         <strong>GitHub</strong>: <a href="https://github.com/caganefe">https://github.com/caganefe</a><br />
-        <strong>Deployment Domain</strong>: <a href="https://twoplace.cagann.dev">https://twoplace.cagann.dev</a><br />
+        <strong>Deployment Domain</strong>: <a href="https://twoplace.cagancalidag.com">https://twoplace.cagancalidag.com</a><br />
         <strong>Initial Commit Date</strong>: 2025-08-08<br />
         <strong>Repository Creation Date</strong>: 2025-08-08</p>
 
@@ -76,7 +76,7 @@ NEXT_PUBLIC_FIREBASE_APP_ID=</code></pre>
         <pre><code>npm run dev</code></pre>
 
         <ol start={4}>
-          <li>Deploy on Vercel (automatically connects to <code>twoplace.cagann.dev</code>)</li>
+          <li>Deploy on Vercel (automatically connects to <code>twoplace.cagancalidag.com</code>)</li>
         </ol>
         <hr />
 
@@ -86,7 +86,7 @@ NEXT_PUBLIC_FIREBASE_APP_ID=</code></pre>
         <hr />
 
         <h2>📬 Contact</h2>
-        <p>For licensing or collaboration: <a href="mailto:efecalidag@gmail.com">efecalidag@gmail.com</a></p>
+        <p>For licensing or collaboration: <a href="mailto:contact@cagancalidag.com">contact@cagancalidag.com</a></p>
       </main>
     </div>
   </>

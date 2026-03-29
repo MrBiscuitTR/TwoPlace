@@ -2,8 +2,8 @@
 # TwoPlace – Private Couple Video Call App
 
 **Author**: Çağan Efe Çalıdağ  
-**GitHub**: [https://github.com/MrBiscuitTR](https://github.com/caganefe)  
-**Deployment Domain (DEMO) **: [https://app.cagann.dev](https://app.cagann.dev)  
+**GitHub**: [https://github.com/MrBiscuitTR](https://github.com/MrBiscuitTR)  
+**Deployment Domain (DEMO) **: [https://twoplace.cagancalidag.com](https://twoplace.cagancalidag.com)  
 **Initial Commit Date**: 2025-08-08  
 **Repository Creation Date**: 2025-08-08  
 
@@ -60,5 +60,5 @@ Any attempt to clone, rebrand, or commercialize this concept **without permissio
 
 ## 📬 Contact
 
-For licensing or collaboration: [efecalidag@gmail.com](mailto:efecalidag@gmail.com)
+For licensing or collaboration: [contact@cagancalidag.com](mailto:contact@cagancalidag.com)
 
