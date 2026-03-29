@@ -1,80 +1,125 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { auth, db } from "@/lib/firebase";
 import { createUserWithEmailAndPassword, updateProfile } from "firebase/auth";
 import { useRouter } from "next/navigation";
 import { doc, setDoc } from "firebase/firestore";
+import { useLanguage } from "@/context/LanguageContext";
 
 export default function RegisterPage() {
   const router = useRouter();
+  const { language } = useLanguage();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [username, setUsername] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  const handleRegister = async () => {
-    if (!username) {
-      setError("Kullanıcı adı zorunlu");
-      return;
+  const text = useMemo(() => {
+    if (language === "tr") {
+      return {
+        requiredUsername: "Kullanıcı adı zorunlu",
+        unknownError: "Bilinmeyen bir hata oluştu.",
+        kicker: "TwoPlace",
+        title: "Hesap Oluştur",
+        subtitle: "Kaydol ve aramaya başla.",
+        username: "Kullanıcı Adı",
+        usernamePlaceholder: "kullanici_adi",
+        email: "Email",
+        emailPlaceholder: "ornek@email.com",
+        password: "Şifre",
+        passwordPlaceholder: "En az 6 karakter",
+        submit: "Kaydol",
+        hasAccount: "Zaten hesabın var mı?",
+        login: "Giriş Yap",
+      };
     }
+    return {
+      requiredUsername: "Username is required",
+      unknownError: "An unknown error occurred.",
+      kicker: "TwoPlace",
+      title: "Create Account",
+      subtitle: "Sign up and start calling.",
+      username: "Username",
+      usernamePlaceholder: "your_username",
+      email: "Email",
+      emailPlaceholder: "you@example.com",
+      password: "Password",
+      passwordPlaceholder: "At least 6 characters",
+      submit: "Create Account",
+      hasAccount: "Already have an account?",
+      login: "Log In",
+    };
+  }, [language]);
 
+  const handleRegister = async () => {
+    if (!username.trim()) { setError(text.requiredUsername); return; }
     try {
-      const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+      await createUserWithEmailAndPassword(auth, email, password);
       if (auth.currentUser) {
         await updateProfile(auth.currentUser, { displayName: username });
         await setDoc(doc(db, "users", auth.currentUser.uid), {
           username,
+          displayName: username,
           email,
+          uid: auth.currentUser.uid,
           friends: [],
           friendRequests: [],
         });
       }
       router.push("/dashboard");
     } catch (e: unknown) {
-      if (e instanceof Error) {
-        setError(e.message);
-      } else {
-        setError("Bilinmeyen bir hata oluştu.");
-      }
+      setError(e instanceof Error ? e.message : text.unknownError);
     }
   };
 
   return (
-    <div className="register">
-      <h1>Kayıt Ol</h1>
+    <div className="register-page">
+      <section className="register-card">
+        <p className="login-kicker">{text.kicker}</p>
+        <h1>{text.title}</h1>
+        <p className="register-subtitle">{text.subtitle}</p>
 
-      <input
-        type="text"
-        placeholder="Kullanıcı Adı"
-        value={username}
-        onChange={(e) => setUsername(e.target.value)}
-      />
-      <input
-        type="email"
-        placeholder="Email"
-        value={email}
-        onChange={(e) => setEmail(e.target.value)}
-      />
-      <input
-        type="password"
-        placeholder="Şifre"
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-      />
+        <div className="register-form">
+          <label htmlFor="reg-username">{text.username}</label>
+          <input
+            id="reg-username"
+            type="text"
+            placeholder={text.usernamePlaceholder}
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+          />
 
-      <button onClick={handleRegister} className="btn-register">
-        Kayıt Ol
-      </button>
+          <label htmlFor="reg-email">{text.email}</label>
+          <input
+            id="reg-email"
+            type="email"
+            placeholder={text.emailPlaceholder}
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
 
-      {error && <p className="error">{error}</p>}
+          <label htmlFor="reg-password">{text.password}</label>
+          <input
+            id="reg-password"
+            type="password"
+            placeholder={text.passwordPlaceholder}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") void handleRegister(); }}
+          />
+        </div>
 
-      <p>
-        Zaten hesabın var mı?{" "}
-        <a href="/login">
-          Giriş Yap
-        </a>
-      </p>
+        {error && <p className="register-error">{error}</p>}
+
+        <button className="btn-submit" onClick={handleRegister}>
+          {text.submit}
+        </button>
+
+        <p className="register-footer">
+          {text.hasAccount} <a href="/login">{text.login}</a>
+        </p>
+      </section>
     </div>
   );
 }

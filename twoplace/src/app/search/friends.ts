@@ -1,7 +1,6 @@
 //  lin/friends.ts
 import { db } from "@/lib/firebase";
 import {
-  collection,
   deleteDoc,
   doc,
   getDoc,
@@ -11,7 +10,7 @@ import {
 } from "firebase/firestore";
 import { FriendRequest, UserProfile } from "@/lib/types";
 
-// Arkadaşlık isteği gönder / geri çek
+// Send a friend request or cancel an existing one.
 export async function toggleFriendRequest(
   fromUid: string,
   fromName: string,
@@ -35,12 +34,12 @@ export async function toggleFriendRequest(
   }
 }
 
-// Arkadaşlık isteği reddet
+// Reject a friend request.
 export async function rejectRequest(requestId: string) {
   await deleteDoc(doc(db, "friendRequests", requestId));
 }
 
-// Arkadaşlık isteği kabul et ve iki kullanıcıya birbirini ekle
+// Accept a request and add both users to each other's friends map.
 export async function acceptRequest(request: FriendRequest) {
   const { id, fromUid, toUid } = request;
 
@@ -59,7 +58,7 @@ export async function acceptRequest(request: FriendRequest) {
   const fromUserData = fromUserDoc.data() as UserProfile;
   const toUserData = toUserDoc.data() as UserProfile;
 
-  // Map yapısı: uid: true
+  // Friends are stored as a uid -> true map.
   const updatedFromFriends = {
     ...(fromUserData.friends || {}),
     [toUid]: true,
@@ -73,7 +72,7 @@ export async function acceptRequest(request: FriendRequest) {
   await updateDoc(toUserRef, { friends: updatedToFriends });
 }
 
-// Arkadaşı çıkar (iki taraftan da)
+// Remove friendship from both sides.
 export async function removeFriend(userUid: string, friendUid: string) {
   const userRef = doc(db, "users", userUid);
   const friendRef = doc(db, "users", friendUid);
@@ -95,7 +94,7 @@ export async function removeFriend(userUid: string, friendUid: string) {
   await updateDoc(userRef, { friends: updatedUserFriends });
   await updateDoc(friendRef, { friends: updatedFriendFriends });
 
-  // Arkadaşlık isteklerini de sil (varsa)
+  // Also remove stale request docs in both directions.
   const requestId1 = `${userUid}_${friendUid}`;
   const requestId2 = `${friendUid}_${userUid}`;
 
@@ -105,7 +104,7 @@ export async function removeFriend(userUid: string, friendUid: string) {
   ]);
 }
 
-// Gönderilen istek durumu kontrolü
+// Check current request status between two users.
 export async function getFriendRequestStatus(
   fromUid: string,
   toUid: string
@@ -120,7 +119,7 @@ export async function getFriendRequestStatus(
   }
 }
 
-// Arkadaş profillerini UID map'inden çek
+// Load friend profile documents by uid list.
 export async function fetchFriendProfiles(friendUIDs: string[]): Promise<UserProfile[]> {
   const profiles: UserProfile[] = [];
 

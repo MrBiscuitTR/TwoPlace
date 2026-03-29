@@ -1,132 +1,84 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { onAuthStateChanged } from "firebase/auth";
 import { auth, db } from "@/lib/firebase";
-import { doc, getDoc, updateDoc } from "firebase/firestore";
+import { doc, getDoc } from "firebase/firestore";
 import type { UserProfile } from "@/lib/types";
 import { fetchFriendProfiles, removeFriend } from "../search/friends";
 import Image from "next/image";
-import { useRouter } from "next/navigation";
 import { useCall } from "@/context/Callcontext";
-// icons
-import PersonRemoveIcon from '@mui/icons-material/PersonRemove';
-import CallIcon from '@mui/icons-material/Call';
+import { useLanguage } from "@/context/LanguageContext";
+import PersonRemoveIcon from "@mui/icons-material/PersonRemove";
+import CallIcon from "@mui/icons-material/Call";
 
 export default function FriendsPage() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [friendProfiles, setFriendProfiles] = useState<UserProfile[]>([]);
   const { startCall } = useCall();
-  const router = useRouter();
+  const { language } = useLanguage();
+
+  const text = useMemo(() => {
+    if (language === "tr") {
+      return { title: "Arkadaşların", none: "Henüz arkadaşın yok.", call: "Ara", remove: "Sil" };
+    }
+    return { title: "Your Friends", none: "You don't have any friends yet.", call: "Call", remove: "Remove" };
+  }, [language]);
 
   async function handleRemoveFriend(friendUid: string) {
     if (!user) return;
     await removeFriend(user.uid, friendUid);
-
-    // Güncel kullanıcı verisini çek
     const userDoc = await getDoc(doc(db, "users", user.uid));
     if (userDoc.exists()) {
-      const updatedUser = userDoc.data() as UserProfile;
-      setUser(updatedUser);
-      // friendProfiles içinden çıkar
+      setUser(userDoc.data() as UserProfile);
       setFriendProfiles((prev) => prev.filter((f) => f.uid !== friendUid));
     }
   }
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (!firebaseUser) {
-        setUser(null);
-        setFriendProfiles([]);
-        return;
-      }
-
+      if (!firebaseUser) { setUser(null); setFriendProfiles([]); return; }
       const userDoc = await getDoc(doc(db, "users", firebaseUser.uid));
-      if (!userDoc.exists()) {
-        setUser(null);
-        setFriendProfiles([]);
-        return;
-      }
-
+      if (!userDoc.exists()) { setUser(null); setFriendProfiles([]); return; }
       const userData = userDoc.data() as UserProfile;
       setUser(userData);
-
-      if (!userData.friends || Object.keys(userData.friends).length === 0) {
-        setFriendProfiles([]);
-        return;
-      }
-
-      // friends artık map<string, true>, o yüzden sadece anahtarları yolluyoruz
-      const friendUIDs = Object.keys(userData.friends);
-      const profiles = await fetchFriendProfiles(friendUIDs);
+      if (!userData.friends || Object.keys(userData.friends).length === 0) { setFriendProfiles([]); return; }
+      const profiles = await fetchFriendProfiles(Object.keys(userData.friends));
       setFriendProfiles(profiles);
     });
-
     return () => unsubscribe();
   }, []);
 
   return (
-    <div className="friends-page-container">
-      <h1 className="friends-page-title">Your Friends</h1>
-
+    <div className="friends-page">
+      <h1 className="friends-page-title">{text.title}</h1>
       {friendProfiles.length === 0 ? (
-        <p className="no-friends-text">You don&apos;t have any friends yet.</p>
+        <p className="dash-empty">{text.none}</p>
       ) : (
-        <div className="friends-grid">
+        <div className="person-list">
           {friendProfiles.map((friend) => (
-            <div
-              key={friend.uid}
-              className="friend-card"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "1rem",
-                border: "1px solid #ccc",
-                padding: "0.5rem 1rem",
-                borderRadius: "8px",
-                marginBottom: "0.5rem",
-              }}
-            >
-              {friend.photoURL ? (
-                <img
-                  src={friend.photoURL}
-                  alt={friend.displayName}
-                  width={50}
-                  height={50}
-                  className="friend-photo"
-                  style={{ borderRadius: "50%" }}
-                />
-              ) : (
-                <div
-                  className="friend-photo-placeholder"
-                  style={{
-                    minHeight: 50,
-                    minWidth: 50,
-                    width: 50,
-                    height: 50,
-                    borderRadius: "50%",
-                    backgroundColor: "#ccc",
-                  }}
-                />
-              )}
-              <span style={{ flexGrow: 1, fontWeight: "500" }}>
-                {friend.displayName}
-                
-              </span>
-              <button style={{
-                    padding: "0.3rem 0.7rem",
-                    borderRadius: 4,
-                    cursor: "pointer",
-                    backgroundColor: "#4caf50",
-                    color: "white",
-                    border: "none",
-                  }} onClick={() => startCall(friend.uid)}><CallIcon/></button>
-              <button
-                className="remove-friend-button"
-                style={{ marginLeft: "auto", backgroundColor: "#f44336", color: "white", border: "none", padding: "0.3rem 0.7rem", borderRadius: "4px", cursor: "pointer" }}
-                onClick={() => handleRemoveFriend(friend.uid)}
-              >
-                <PersonRemoveIcon />
+            <div key={friend.uid} className="person-card">
+              <div className="person-avatar">
+                {friend.photoURL ? (
+                  <Image src={friend.photoURL} alt={friend.displayName || friend.username}
+                    width={44} height={44} style={{ borderRadius: "50%", objectFit: "cover" }} unoptimized />
+                ) : (
+                  <span className="person-initials">
+                    {(friend.displayName || friend.username || "?").charAt(0).toUpperCase()}
+                  </span>
+                )}
+              </div>
+              <div className="person-info">
+                <span className="person-name">{friend.displayName || friend.username}</span>
+                <span className="person-username">@{friend.username}</span>
+              </div>
+              <button className="person-btn person-btn--call" onClick={() => startCall(friend.uid)}
+                aria-label={text.call} title={text.call}>
+                <CallIcon fontSize="small" />
+              </button>
+              <button className="person-btn person-btn--remove" onClick={() => handleRemoveFriend(friend.uid)}
+                aria-label={text.remove} title={text.remove}>
+                <PersonRemoveIcon fontSize="small" />
               </button>
             </div>
           ))}

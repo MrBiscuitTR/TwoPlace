@@ -2,6 +2,8 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { auth } from "@/lib/firebase";
+import { useLanguage } from "@/context/LanguageContext";
+import SidebarPreferences from "@/components/SidebarPreferences";
 
 import HomeIcon from '@mui/icons-material/Home';
 import SearchIcon from '@mui/icons-material/Search';
@@ -12,23 +14,32 @@ import CallIcon from '@mui/icons-material/Call';
 
 export default function Sidebar() {
   const pathname = usePathname();
+  const { language } = useLanguage();
+
+  const labels = {
+    dashboard: language === "tr" ? "Panel" : "Dashboard",
+    friends: language === "tr" ? "Arkadaslar" : "Friends",
+    search: language === "tr" ? "Ara" : "Search",
+    calls: language === "tr" ? "Aramalar" : "Calls",
+    settings: language === "tr" ? "Ayarlar" : "Settings",
+    about: language === "tr" ? "Hakkinda" : "About",
+    logout: language === "tr" ? "Cikis Yap" : "Log Out",
+  };
 
   const links = [
-    { href: "/dashboard", label: "Dashboard", Icon: HomeIcon },
-    { href: "/friends", label: "Friends", Icon: PeopleIcon },
-    { href: "/search", label: "Search", Icon: SearchIcon },
-    { href: "/calls", label: "Calls", Icon: CallIcon },
-    { href: "/settings", label: "Settings", Icon: SettingsIcon },
-    { href: "/about", label: "About", Icon: InfoIcon },
+    { href: "/dashboard", label: labels.dashboard, Icon: HomeIcon },
+    { href: "/friends", label: labels.friends, Icon: PeopleIcon },
+    { href: "/search", label: labels.search, Icon: SearchIcon },
+    { href: "/calls", label: labels.calls, Icon: CallIcon },
+    { href: "/settings", label: labels.settings, Icon: SettingsIcon },
+    { href: "/about", label: labels.about, Icon: InfoIcon },
   ];
 
   const handleLogout = async () => {
     try {
       await auth.signOut();
-      // İstersen burada yönlendirme de yapabilirsin, örn:
-      // window.location.href = "/login";
     } catch (error) {
-      console.error("Çıkış yaparken hata:", error);
+      console.error("Error while signing out:", error);
     }
   };
 
@@ -42,17 +53,18 @@ export default function Sidebar() {
             href={href}
             className={`sidebar-link ${pathname === href ? "active" : ""}`}
           >
-            <Icon style={{ verticalAlign: 'middle' 
-              // media query: if not mobile, margin right 8
-
-            }} />
-            <span style={{ verticalAlign: 'middle' , alignItems:"center"}}>&nbsp;&nbsp;{label}</span>
+            <Icon className="sidebar-link-icon" />
+            <span className="sidebar-link-label">{label}</span>
           </Link>
         ))}
       </nav>
-      <button className="logout-button" onClick={handleLogout}>
-        Çıkış Yap
-      </button>
+      {/* Desktop footer: preferences + logout */}
+      <div className="sidebar-footer sidebar-footer--desktop">
+        <SidebarPreferences />
+        <button className="logout-button" onClick={handleLogout}>
+          {labels.logout}
+        </button>
+      </div>
     </aside>
   );
 }

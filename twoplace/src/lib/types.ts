@@ -7,7 +7,7 @@ export type UserProfile = {
   displayName?: string
   photoURL?: string
   createdAt: Timestamp
-  friends?: { [uid: string]: true } // sadece UID'leri tutan bir map
+  friends?: { [uid: string]: true } // Map of friend uid -> true
 }
 
 export type FriendRequest = {
@@ -26,14 +26,19 @@ export type CallRecord = {
   calleeUid: string
   startedAt: Timestamp
   accepted: boolean
+  acceptedAt?: Timestamp
   participants: string[] // array of UIDs
   offer?: RTCSessionDescriptionInit
   answer?: RTCSessionDescriptionInit
   bytesSent?: number
   bytesReceived?: number
+  totalBytes?: number
+  durationSeconds?: number
   endedAt?: Timestamp
+  canceledAt?: Timestamp
   wasAutoEnded?: boolean
-  sleepTimerMinutes?: number // if defined, call ends after X minutes
+  sleepTimerMinutes?: number
+  timerEndsAt?: number // Unix ms timestamp when the shared timer fires
 }
 
 export type SearchResult = {

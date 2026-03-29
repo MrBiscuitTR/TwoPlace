@@ -1,18 +1,54 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { auth } from "@/lib/firebase";
-import { signInWithEmailAndPassword, GoogleAuthProvider, signInWithPopup, AuthError } from "firebase/auth";
+import { signInWithEmailAndPassword, GoogleAuthProvider, signInWithPopup } from "firebase/auth";
 import { useRouter } from "next/navigation";
-import { FirebaseError } from "firebase/app";
-import { create } from "domain";
 import { createUserProfileIfNotExists } from "@/lib/user";
+import { useLanguage } from "@/context/LanguageContext";
 
 export default function LoginPage() {
   const router = useRouter();
+  const { language } = useLanguage();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+
+  const text = useMemo(() => {
+    if (language === "tr") {
+      return {
+        unknownError: "Bilinmeyen bir hata olustu.",
+        ariaLabel: "Giris formu",
+        title: "Giris Yap",
+        subtitle: "Hesabina giris yap ve aramaya kaldigin yerden devam et.",
+        email: "Email",
+        emailPlaceholder: "ornek@email.com",
+        password: "Sifre",
+        passwordPlaceholder: "Sifrenizi girin",
+        login: "Giris Yap",
+        or: "veya",
+        loginWithGoogle: "Google ile Giris",
+        noAccount: "Hesabin yok mu?",
+        register: "Kayit Ol",
+      };
+    }
+
+    return {
+      unknownError: "An unknown error occurred.",
+      ariaLabel: "Login form",
+      title: "Log In",
+      subtitle: "Sign in and jump back into your calls.",
+      email: "Email",
+      emailPlaceholder: "you@example.com",
+      password: "Password",
+      passwordPlaceholder: "Enter your password",
+      login: "Log In",
+      or: "or",
+      loginWithGoogle: "Continue with Google",
+      noAccount: "No account yet?",
+      register: "Sign Up",
+    };
+  }, [language]);
 
   const googleProvider = new GoogleAuthProvider();
 
@@ -24,7 +60,7 @@ export default function LoginPage() {
       if (e && typeof e === "object" && "message" in e) {
         setError((e as { message: string }).message);
       } else {
-        setError("Bilinmeyen bir hata oluştu.");
+        setError(text.unknownError);
       }
     }
   };
@@ -36,7 +72,7 @@ export default function LoginPage() {
         createUserProfileIfNotExists(result.user).then(() => {
           console.log("User profile created or already exists.");
           router.push("/dashboard");
-          console.log("Google ile giriş yapıldı" + auth.currentUser?.displayName);
+          console.log("Signed in with Google: " + auth.currentUser?.displayName);
         }).catch((error: unknown) => {
           console.error("Error creating user profile:", error);
         });
@@ -46,44 +82,56 @@ export default function LoginPage() {
       if (e && typeof e === "object" && "message" in e) {
         setError((e as { message: string }).message);
       } else {
-        setError("Bilinmeyen bir hata oluştu.");
+        setError(text.unknownError);
       }
     }
   };
 
   return (
-    <div className="login">
-      <h1>Giriş Yap</h1>
+    <div className="login-page">
+      <section className="login-card" aria-label={text.ariaLabel}>
+        <p className="login-kicker">TwoPlace</p>
+        <h1>{text.title}</h1>
+        <p className="login-subtitle">{text.subtitle}</p>
 
-      <input
-        type="email"
-        placeholder="Email"
-        value={email}
-        onChange={(e) => setEmail(e.target.value)}
-      />
-      <input
-        type="password"
-        placeholder="Şifre"
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-      />
+        <div className="login-form">
+          <label htmlFor="email">{text.email}</label>
+          <input
+            id="email"
+            type="email"
+            placeholder={text.emailPlaceholder}
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
 
-      <button onClick={handleEmailLogin} className="btn-email">
-        Giriş Yap
-      </button>
+          <label htmlFor="password">{text.password}</label>
+          <input
+            id="password"
+            type="password"
+            placeholder={text.passwordPlaceholder}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </div>
 
-      <button onClick={handleGoogleLogin} className="btn-google">
-        Google ile Giriş
-      </button>
+        {error && <p className="login-error">{error}</p>}
 
-      {error && <p className="error">{error}</p>}
+        <button onClick={handleEmailLogin} className="btn-email">
+          {text.login}
+        </button>
 
-      <p>
-        Hesabın yok mu?{" "}
-        <a href="/register">
-          Kayıt Ol
-        </a>
-      </p>
+        <div className="login-divider" aria-hidden="true">
+          <span>{text.or}</span>
+        </div>
+
+        <button onClick={handleGoogleLogin} className="btn-google">
+          {text.loginWithGoogle}
+        </button>
+
+        <p className="login-footer">
+          {text.noAccount} <a href="/register">{text.register}</a>
+        </p>
+      </section>
     </div>
   );
 }

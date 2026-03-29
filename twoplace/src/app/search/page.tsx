@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import Image from "next/image";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { auth, db } from "@/lib/firebase";
 import {
   collection,
@@ -15,18 +16,52 @@ import {
   getDoc,
 } from "firebase/firestore";
 import type { UserProfile, FriendRequest } from "@/lib/types";
-import Image from "next/image";
+import { useLanguage } from "@/context/LanguageContext";
+import SearchIcon from "@mui/icons-material/Search";
+import PersonAddIcon from "@mui/icons-material/PersonAdd";
+import CheckIcon from "@mui/icons-material/Check";
+import PeopleIcon from "@mui/icons-material/People";
 
 export default function SearchPage() {
+  const { language } = useLanguage();
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [results, setResults] = useState<UserProfile[]>([]);
   const [sentRequests, setSentRequests] = useState<FriendRequest[]>([]);
   const [search, setSearch] = useState("");
+
+  const text = useMemo(() => {
+    if (language === "tr") {
+      return {
+        title: "Arkadaş Ara",
+        placeholder: "Kullanıcı adı veya isim ile ara",
+        noResult: "Sonuç bulunamadı.",
+        startTyping: "Aramaya başlamak için yazın.",
+        alreadyFriend: "Zaten arkadaşsınız",
+        requestSent: "İstek gönderildi",
+        sendRequest: "İstek gönder",
+        undo: "Geri al",
+      };
+    }
+    return {
+      title: "Find Friends",
+      placeholder: "Search by username or display name",
+      noResult: "No results found.",
+      startTyping: "Start typing to search for people.",
+      alreadyFriend: "Already friends",
+      requestSent: "Request sent",
+      sendRequest: "Add friend",
+      undo: "Undo",
+    };
+  }, [language]);
 
   useEffect(() => {
     const unsubscribe = auth.onAuthStateChanged(async (firebaseUser) => {
       if (!firebaseUser) {
         setUser(null);
+        setAllUsers([]);
+        setResults([]);
+        setSentRequests([]);
         return;
       }
 
@@ -35,7 +70,9 @@ export default function SearchPage() {
         setUser(userDoc.data() as UserProfile);
       }
 
-      // Gönderilmiş bekleyen istekleri çek
+      const usersSnapshot = await getDocs(collection(db, "users"));
+      setAllUsers(usersSnapshot.docs.map((item) => item.data() as UserProfile));
+
       const sentReqQuery = query(
         collection(db, "friendRequests"),
         where("fromUid", "==", firebaseUser.uid),
@@ -43,40 +80,41 @@ export default function SearchPage() {
       );
       const sentReqDocs = await getDocs(sentReqQuery);
       setSentRequests(
-        sentReqDocs.docs.map((doc) => ({ id: doc.id, ...doc.data() } as FriendRequest))
+        sentReqDocs.docs.map((item) => ({ id: item.id, ...item.data() } as FriendRequest))
       );
     });
 
     return () => unsubscribe();
   }, []);
 
-  const handleSearch = async () => {
-    if (!search.trim()) {
-      setResults([]);
-      return;
-    }
+  const runSearch = useCallback(
+    (term: string) => {
+      const normalized = term.trim().toLowerCase();
+      if (!normalized) {
+        setResults([]);
+        return;
+      }
+      const filtered = allUsers
+        .filter((candidate) => {
+          return (
+            candidate.username.toLowerCase().includes(normalized) ||
+            (candidate.displayName && candidate.displayName.toLowerCase().includes(normalized))
+          );
+        })
+        .filter((candidate) => candidate.uid !== user?.uid);
+      setResults(filtered);
+    },
+    [allUsers, user?.uid]
+  );
 
-    const q = query(collection(db, "users"));
-    const snapshot = await getDocs(q);
-    const users = snapshot.docs
-      .map((doc) => doc.data() as UserProfile)
-      .filter((u) => {
-        const term = search.toLowerCase();
-        return (
-          u.username.toLowerCase().includes(term) ||
-          (u.displayName && u.displayName.toLowerCase().includes(term))
-        );
-      })
-      .filter((u) => u.uid !== user?.uid);
-
-    setResults(users);
-  };
+  useEffect(() => {
+    const id = setTimeout(() => runSearch(search), 400);
+    return () => clearTimeout(id);
+  }, [search, runSearch]);
 
   const sendRequest = async (toUser: UserProfile) => {
     if (!user) return;
-
     const newRequestId = doc(collection(db, "friendRequests")).id;
-
     await setDoc(doc(db, "friendRequests", newRequestId), {
       id: newRequestId,
       fromUid: user.uid,
@@ -86,7 +124,6 @@ export default function SearchPage() {
       status: "pending",
       sentAt: new Date(),
     });
-
     setSentRequests((prev) => [
       ...prev,
       {
@@ -103,112 +140,97 @@ export default function SearchPage() {
 
   const cancelRequest = async (requestId: string) => {
     await deleteDoc(doc(db, "friendRequests", requestId));
-    setSentRequests((prev) => prev.filter((r) => r.id !== requestId));
+    setSentRequests((prev) => prev.filter((entry) => entry.id !== requestId));
   };
 
   const toggleRequest = (toUser: UserProfile) => {
-    const existingReq = sentRequests.find((r) => r.toUid === toUser.uid);
+    const existingReq = sentRequests.find((entry) => entry.toUid === toUser.uid);
     if (existingReq) {
-      cancelRequest(existingReq.id);
+      void cancelRequest(existingReq.id);
     } else {
-      sendRequest(toUser);
+      void sendRequest(toUser);
     }
   };
 
-  return (
-    <div style={{ padding: "1rem" }}>
-      <h1>Arkadaş Ara</h1>
-      <input
-        type="text"
-        placeholder="Kullanıcı adı veya isim ile ara"
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        style={{
-          width: "100%",
-          padding: "0.5rem",
-          marginBottom: "1rem",
-          borderRadius: 6,
-          border: "1px solid #ccc",
-        }}
-      />
-      <button
-        onClick={handleSearch}
-        style={{ padding: "0.5rem 1rem", marginBottom: "1rem" }}
-      >
-        Ara
-      </button>
+  const hasQuery = search.trim().length > 0;
 
-      {results.length === 0 ? (
-        <p>Sonuç bulunamadı.</p>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
+  return (
+    <div className="find-friends-page">
+      <h1 className="find-friends-title">{text.title}</h1>
+
+      <div className="find-friends-search-wrap">
+        <SearchIcon className="find-friends-search-icon" />
+        <input
+          type="text"
+          className="find-friends-input"
+          placeholder={text.placeholder}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+      </div>
+
+      {!hasQuery && (
+        <div className="find-friends-empty">
+          <PeopleIcon className="find-friends-empty-icon" />
+          <p>{text.startTyping}</p>
+        </div>
+      )}
+
+      {hasQuery && results.length === 0 && (
+        <div className="find-friends-empty">
+          <PeopleIcon className="find-friends-empty-icon" />
+          <p>{text.noResult}</p>
+        </div>
+      )}
+
+      {results.length > 0 && (
+        <ul className="find-friends-list">
           {results.map((resultUser) => {
-            const isRequested = sentRequests.some((r) => r.toUid === resultUser.uid);
-            // friends objesi object olduğundan Object.keys ile kontrol
-            const isFriend = Object.keys(resultUser.friends || {}).some(
-              (uid) => uid === user?.uid
-            );
+            const isRequested = sentRequests.some((entry) => entry.toUid === resultUser.uid);
+            const isFriend = Object.keys(resultUser.friends || {}).some((uid) => uid === user?.uid);
+            const initials = (resultUser.displayName || resultUser.username || "?")
+              .charAt(0)
+              .toUpperCase();
 
             return (
-              <div
-                key={resultUser.uid}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  padding: "0.5rem 1rem",
-                  borderRadius: 8,
-                  border: "1px solid #ddd",
-                  gap: 16,
-                }}
-              >
-                {resultUser.photoURL ? (
-                  <img
-                    src={resultUser.photoURL}
-                    alt={resultUser.displayName}
-                    width={50}
-                    height={50}
-                    style={{ borderRadius: "50%" }}
-                  />
-                ) : (
-                  <div
-                    style={{
-                      minHeight: 50,
-                      minWidth: 50,
-                      width: 50,
-                      height: 50,
-                      borderRadius: "50%",
-                      backgroundColor: "#ccc",
-                    }}
-                  />
-                )}
-                <div style={{ flexGrow: 1 }}>
-                  <div style={{ fontWeight: "600" }}>{resultUser.displayName}</div>
-                  <div style={{ color: "#666", fontSize: "0.9rem" }}>
-                    @{resultUser.username}
-                  </div>
+              <li key={resultUser.uid} className="find-friends-card">
+                <div className="find-friends-avatar">
+                  {resultUser.photoURL ? (
+                    <Image
+                      src={resultUser.photoURL}
+                      alt={resultUser.displayName || resultUser.username}
+                      width={44}
+                      height={44}
+                      style={{ borderRadius: "50%", objectFit: "cover" }}
+                      unoptimized
+                    />
+                  ) : (
+                    <span className="find-friends-initials">{initials}</span>
+                  )}
+                </div>
+                <div className="find-friends-info">
+                  <span className="find-friends-name">
+                    {resultUser.displayName || resultUser.username}
+                  </span>
+                  <span className="find-friends-username">@{resultUser.username}</span>
                 </div>
                 <button
-                  onClick={() => toggleRequest(resultUser)}
-                  style={{
-                    padding: "0.3rem 0.7rem",
-                    borderRadius: 4,
-                    cursor: "pointer",
-                    backgroundColor: isRequested ? "#ccc" : "#4caf50",
-                    color: isRequested ? "#666" : "white",
-                    border: "none",
-                  }}
+                  className={`find-friends-btn ${isFriend ? "find-friends-btn--friend" : isRequested ? "find-friends-btn--sent" : "find-friends-btn--add"}`}
+                  onClick={() => !isFriend && toggleRequest(resultUser)}
                   disabled={isFriend}
                 >
-                  {isFriend
-                    ? "Zaten Arkadaşsınız"
-                    : isRequested
-                    ? "İstek Gönderildi (Geri Çek)"
-                    : "İstek Gönder"}
+                  {isFriend ? (
+                    <><CheckIcon fontSize="inherit" /> {text.alreadyFriend}</>
+                  ) : isRequested ? (
+                    <><CheckIcon fontSize="inherit" /> {text.undo}</>
+                  ) : (
+                    <><PersonAddIcon fontSize="inherit" /> {text.sendRequest}</>
+                  )}
                 </button>
-              </div>
+              </li>
             );
           })}
-        </div>
+        </ul>
       )}
     </div>
   );

@@ -18,14 +18,6 @@ import {
 import type { CallRecord, UserProfile } from "@/lib/types";
 import { useRouter } from "next/navigation";
 
-/**
- * CallContext: tüm çağrı/sinyal işlemlerini burada toplayacağız.
- * StartCall -> hemen offer oluşturur ve call dokümanı yazar.
- * Callee popup -> layout tarafı / provider query ile dinler (calleeUid == currentUser).
- * AcceptCall -> callee, offer'ı alır, answer üretir ve yazdırır.
- * ICE candidate'lar callerCandidates / calleeCandidates koleksiyonlarına yazılır.
- */
-
 type CallStatus = "idle" | "calling" | "ringing" | "accepted" | "ended";
 
 type CallContextType = {
@@ -37,7 +29,8 @@ type CallContextType = {
   startCall: (calleeUid: string) => Promise<void>;
   acceptCall: (callId: string) => Promise<void>;
   rejectCall: (callId: string) => Promise<void>;
-  endCall: (callId?: string, bytesSent?: number, bytesReceived?: number ) => Promise<void>;
+  cancelCall: (callId: string) => Promise<void>;
+  endCall: (callId?: string, bytesSent?: number, bytesReceived?: number) => Promise<void>;
   localStream: MediaStream | null;
   remoteStream: MediaStream | null;
   setVideoEnabled: (b: boolean) => void;
@@ -68,227 +61,389 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
 
-  const [videoEnabled, _setVideoEnabled] = useState(true);
-  const [audioEnabled, _setAudioEnabled] = useState(true);
-
   const [liveBytesSent, setLiveBytesSent] = useState(0);
   const [liveBytesReceived, setLiveBytesReceived] = useState(0);
 
-  // auth -> user yükle
+  // Keep refs so snapshot closures always see the latest values.
+  const liveBytesSentRef = useRef(0);
+  const liveBytesReceivedRef = useRef(0);
+  const callStatusRef = useRef<CallStatus>("idle");
+
+  const updateCallStatus = (s: CallStatus) => {
+    callStatusRef.current = s;
+    setCallStatus(s);
+  };
+
+  // These just toggle the underlying tracks — no setState, safe to call anywhere.
+  const setVideoEnabled = (enabled: boolean) => {
+    localRef.current?.getVideoTracks().forEach((t) => { t.enabled = enabled; });
+  };
+
+  const setAudioEnabled = (enabled: boolean) => {
+    localRef.current?.getAudioTracks().forEach((t) => { t.enabled = enabled; });
+  };
+
+  // Auth
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (u) => {
-      if (!u) {
-        setUser(null);
-        return;
-      }
+      if (!u) { setUser(null); return; }
       const ud = await getDoc(doc(db, "users", u.uid));
-      if (!ud.exists()) {
-        setUser(null);
-        return;
-      }
+      if (!ud.exists()) { setUser(null); return; }
       setUser({ ...(ud.data() as UserProfile), uid: u.uid });
     });
     return () => unsub();
   }, []);
 
-  // Helper: Peer oluşturma (stun + cleanup)
+  // Keep byte refs in sync
+  useEffect(() => { liveBytesSentRef.current = liveBytesSent; }, [liveBytesSent]);
+  useEffect(() => { liveBytesReceivedRef.current = liveBytesReceived; }, [liveBytesReceived]);
+
   function createPeerConnection() {
+    // Always start with a fresh remote stream.
+    remoteRef.current = new MediaStream();
+
     const pc = new RTCPeerConnection({
-      iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" },
+      ],
     });
 
-    // remote stream
-    if (!remoteRef.current) remoteRef.current = new MediaStream();
     pc.ontrack = (e) => {
       e.streams[0].getTracks().forEach((t) => remoteRef.current!.addTrack(t));
-      setRemoteStream(remoteRef.current);
+      setRemoteStream(new MediaStream(remoteRef.current!.getTracks()));
+    };
+
+    pc.onconnectionstatechange = () => {
+      console.log("PeerConnection state:", pc.connectionState);
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      console.log("ICE state:", pc.iceConnectionState);
     };
 
     return pc;
   }
 
-  // startCall: caller tarafı. ÖNEMLİ: offer hemen yazılır.
+  async function getLocalMedia(): Promise<MediaStream> {
+    if (localRef.current) {
+      localRef.current.getTracks().forEach((t) => t.stop());
+      localRef.current = null;
+    }
+    const s = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    localRef.current = s;
+    setLocalStream(s);
+    return s;
+  }
+
+  function teardown() {
+    peerRef.current?._cleanup?.();
+    if (peerRef.current) {
+      peerRef.current.close();
+      peerRef.current = null;
+    }
+    if (localRef.current) {
+      localRef.current.getTracks().forEach((t) => t.stop());
+      localRef.current = null;
+    }
+    if (remoteRef.current) {
+      remoteRef.current.getTracks().forEach((t) => t.stop());
+      remoteRef.current = null;
+    }
+    // Defer state updates so they never fire during a render cycle
+    // (snapshot callbacks can be called synchronously during React reconciliation).
+    setTimeout(() => {
+      setLocalStream(null);
+      setRemoteStream(null);
+    }, 0);
+  }
+
+  // ── CALLER FLOW ──────────────────────────────────────────────
   async function startCall(calleeUid: string) {
     if (!user) throw new Error("Not authenticated");
     try {
-      // 1) create call doc (without offer yet) -> we will update it with offer
-      const newCall: Partial<CallRecord> = {
+      const callRef = await addDoc(collection(db, "calls"), {
         callerUid: user.uid,
         calleeUid,
         participants: [user.uid, calleeUid],
         accepted: false,
         startedAt: serverTimestamp() as Timestamp,
-      };
+      });
 
-      const callRef = await addDoc(collection(db, "calls"), newCall);
+      setCallData({ id: callRef.id, callerUid: user.uid, calleeUid, participants: [user.uid, calleeUid], accepted: false } as CallRecord);
+      updateCallStatus("calling");
 
-      // Update local state
-      setCallData({ ...(newCall as CallRecord), id: callRef.id });
-      setCallStatus("calling"); // calling = çağrı başlatıldı (ringer bekleniyor)
-
-      // 2) create RTCPeerConnection and local stream
       const pc = createPeerConnection();
       peerRef.current = pc;
 
+      let stream: MediaStream;
       try {
-        if (localRef.current) localRef.current.getTracks().forEach((t) => t.stop());
-        const s = await navigator.mediaDevices.getUserMedia({ video: videoEnabled, audio: audioEnabled });
-        localRef.current = s;
-        setLocalStream(s);
-        s.getTracks().forEach((t) => pc.addTrack(t, s));
+        stream = await getLocalMedia();
       } catch (err) {
         console.error("getUserMedia failed", err);
-        // optionally update call doc to failed
+        await updateDoc(callRef, { endedAt: serverTimestamp(), wasAutoEnded: true }).catch(console.warn);
+        updateCallStatus("ended");
         return;
       }
+      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
 
-      // candidate koleksiyonları referansları
       const callDocRef = doc(db, "calls", callRef.id);
       const callerCandidates = collection(callDocRef, "callerCandidates");
-      // const calleeCandidates = collection(callDocRef, "calleeCandidates");
 
-      // ICE -> callerCandidates
       pc.onicecandidate = (ev) => {
         if (!ev.candidate) return;
-        console.log("Caller ICE candidate oluşturuldu:", ev.candidate);
-        addDoc(callerCandidates, ev.candidate.toJSON())
-          .then(() => console.log("Caller ICE candidate Firestore'a eklendi"))
-          .catch((err) => console.warn("Caller ICE candidate eklenirken hata:", err));
+        addDoc(callerCandidates, ev.candidate.toJSON()).catch(console.warn);
       };
 
-      // 3) create offer and write to call doc
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
+      await updateDoc(callDocRef, { offer: { type: offer.type, sdp: offer.sdp } });
 
-      await updateDoc(callDocRef, {
-        offer: { type: offer.type, sdp: offer.sdp },
-      });
-
-      // 4) listen for answer and callee candidates
-      const unsubCall = onSnapshot(callDocRef, (snap) => {
-        const data = snap.data();
-        if (!data) return;
-
-        if (data.answer && pc && !pc.currentRemoteDescription) {
-          pc.setRemoteDescription(new RTCSessionDescription(data.answer)).catch(console.warn);
-        }
-
-        if (data.accepted) setCallStatus("accepted");
-
-        if (data.endedAt) {
-          // Karşı taraf bitirmiş, biz de hemen kendi endCall'imizi çalıştırıyoruz
-          endCall(callRef.id, liveBytesSent, liveBytesReceived);
-          setCallStatus("ended");
-        }
-      });
-
-      const unsubCalleeCandidates = onSnapshot(collection(callDocRef, "calleeCandidates"), (snap) => {
+      // Watch for answer + callee ICE candidates.
+      const unsubCallee = onSnapshot(collection(callDocRef, "calleeCandidates"), (snap) => {
         snap.docChanges().forEach((chg) => {
           if (chg.type === "added") {
-            const cand = chg.doc.data();
-            pc.addIceCandidate(new RTCIceCandidate(cand)).catch(console.warn);
+            pc.addIceCandidate(new RTCIceCandidate(chg.doc.data())).catch(console.warn);
           }
         });
       });
 
-      // stats updater
+      const unsubCall = onSnapshot(callDocRef, (snap) => {
+        const data = snap.data();
+        if (!data) return;
+
+        if (data.answer && pc.signalingState !== "stable" && !pc.currentRemoteDescription) {
+          pc.setRemoteDescription(new RTCSessionDescription(data.answer)).catch(console.warn);
+        }
+
+        if (data.accepted && callStatusRef.current !== "accepted") {
+          setTimeout(() => updateCallStatus("accepted"), 0);
+        }
+
+        if (data.endedAt && callStatusRef.current !== "ended") {
+          setTimeout(() => void endCallInternal(callRef.id), 0);
+        }
+      });
+
       const statsInterval = setInterval(async () => {
         try {
           const stats = await pc.getStats();
-          let s = 0,
-            r = 0;
+          let s = 0, r = 0;
           stats.forEach((report) => {
-            if (report.type === "outbound-rtp" && "bytesSent" in report && typeof report.bytesSent === "number")
-              s += report.bytesSent;
-            if (report.type === "inbound-rtp" && "bytesReceived" in report && typeof report.bytesReceived === "number")
-              r += report.bytesReceived;
+            if (report.type === "outbound-rtp" && typeof (report as {bytesSent?: number}).bytesSent === "number") s += (report as {bytesSent: number}).bytesSent;
+            if (report.type === "inbound-rtp" && typeof (report as {bytesReceived?: number}).bytesReceived === "number") r += (report as {bytesReceived: number}).bytesReceived;
           });
           setLiveBytesSent(s);
           setLiveBytesReceived(r);
-        } catch (e) { console.warn("Error getting stats:", e); }
+        } catch { /* ignore */ }
       }, 1000);
 
-      // cleanup on end
-      const cleanup = () => {
-        unsubCall();
-        unsubCalleeCandidates();
-        clearInterval(statsInterval);
-      };
-      (pc as PeerWithCleanup)._cleanup = cleanup;
+      // Auto-cancel after 30 seconds if callee hasn't accepted.
+      const autoCancelTimer = setTimeout(async () => {
+        if (callStatusRef.current === "calling") {
+          await updateDoc(callDocRef, {
+            canceledAt: serverTimestamp(),
+            endedAt: serverTimestamp(),
+            wasAutoEnded: true,
+          }).catch(console.warn);
+          teardown();
+          updateCallStatus("ended");
+          router.push("/dashboard");
+        }
+      }, 30_000);
 
-      // Başarılı olursa yönlendir
+      (pc as PeerWithCleanup)._cleanup = () => {
+        unsubCall();
+        unsubCallee();
+        clearInterval(statsInterval);
+        clearTimeout(autoCancelTimer);
+      };
+
       router.push(`/call/${callRef.id}`);
     } catch (err) {
       console.error("startCall failed:", err);
-      // İstersen burada kullanıcıya hata mesajı gösterebilirsin
     }
   }
 
-  async function endCall(callId?: string, bytesSent?: number, bytesReceived?: number) {
-    // PeerConnection ve bağlantılı işlemleri temizle
+  // ── CALLEE FLOW ──────────────────────────────────────────────
+  async function acceptCall(callId: string) {
+    if (!user) throw new Error("Not authenticated");
     try {
-      // Eğer cleanup fonksiyonu varsa çağır (abonelikler, interval temizliği vs.)
-      peerRef.current?._cleanup?.();
+      const callRef = doc(db, "calls", callId);
+
+      // Poll for offer before doing anything else (race condition guard).
+      let offerData: { type: RTCSdpType; sdp: string } | undefined;
+      for (let i = 0; i < 20; i++) {
+        const snap = await getDoc(callRef);
+        if (!snap.exists()) throw new Error("Call doc not found");
+        // If caller canceled while we were waiting, bail out immediately.
+        if (snap.data()?.canceledAt) {
+          updateCallStatus("ended");
+          setCallData(null);
+          router.push("/dashboard");
+          return;
+        }
+        offerData = snap.data()?.offer;
+        if (offerData) break;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      if (!offerData) {
+        console.error("Offer never appeared");
+        await updateDoc(callRef, { endedAt: serverTimestamp(), wasAutoEnded: true }).catch(console.warn);
+        updateCallStatus("ended");
+        return;
+      }
+
+      // Final check: caller may have canceled in the time it took to get the offer.
+      {
+        const snap = await getDoc(callRef);
+        if (snap.data()?.canceledAt) {
+          updateCallStatus("ended");
+          setCallData(null);
+          router.push("/dashboard");
+          return;
+        }
+      }
+
+      // Mark accepted AFTER we have the offer (prevents the incoming listener from clearing callData prematurely).
+      await updateDoc(callRef, { accepted: true, acceptedAt: serverTimestamp() });
+
+      // Update local state immediately so the call page has data.
+      updateCallStatus("accepted");
+
+      const pc = createPeerConnection();
+      peerRef.current = pc;
+
+      let stream: MediaStream;
       try {
-        (peerRef.current as PeerWithCleanup)?._cleanup?.();
-      } catch { }
-      // PeerConnection varsa kapat ve referansı temizle
-      if (peerRef.current) {
-        peerRef.current.close();
-        peerRef.current = null;
+        stream = await getLocalMedia();
+      } catch (err) {
+        console.error("getUserMedia failed for callee", err);
+        await updateDoc(callRef, { endedAt: serverTimestamp(), wasAutoEnded: true }).catch(console.warn);
+        updateCallStatus("ended");
+        return;
       }
-    } catch (err) {
-      console.warn("endCall error closing peer connection", err);
-    }
+      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
 
-    // Local media stream'i durdur ve tamamen serbest bırak
-    if (localRef.current) {
-      localRef.current.getTracks().forEach((track) => {
-        track.stop();
-        // Ayrıca track referanslarını ayırmak için track'i stream'den çıkarabilirsin:
-        if (localRef.current?.removeTrack) {
-          localRef.current.removeTrack(track);
-        }
-      });
-      localRef.current = null;
-    }
-    setLocalStream(null);
+      const callerCandidates = collection(callRef, "callerCandidates");
+      const calleeCandidates = collection(callRef, "calleeCandidates");
 
-    // Remote media stream'i durdur ve tamamen serbest bırak
-    if (remoteRef.current) {
-      remoteRef.current.getTracks().forEach((track) => {
-        track.stop();
-        if (remoteRef.current?.removeTrack) {
-          remoteRef.current.removeTrack(track);
-        }
-      });
-      remoteRef.current = null;
-    }
-    setRemoteStream(null);
+      pc.onicecandidate = (ev) => {
+        if (!ev.candidate) return;
+        addDoc(calleeCandidates, ev.candidate.toJSON()).catch(console.warn);
+      };
 
-    // Firestore çağrı dokümanını güncelle, burada bytes bilgilerini de ekle
-    try {
-      if (callId || callData?.id) {
-        const id = callId || callData!.id;
-        await updateDoc(doc(db, "calls", id), {
-          endedAt: serverTimestamp(),
-          bytesSent: bytesSent ?? 0,
-          bytesReceived: bytesReceived ?? 0,
+      await pc.setRemoteDescription(new RTCSessionDescription(offerData));
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await updateDoc(callRef, { answer: { type: answer.type, sdp: answer.sdp } });
+
+      const unsubCaller = onSnapshot(callerCandidates, (snap) => {
+        snap.docChanges().forEach((chg) => {
+          if (chg.type === "added") {
+            pc.addIceCandidate(new RTCIceCandidate(chg.doc.data())).catch(console.warn);
+          }
         });
-      }
+      });
+
+      const unsubCall = onSnapshot(callRef, (snap) => {
+        const data = snap.data();
+        if (!data) return;
+        if ((data.endedAt || data.canceledAt) && callStatusRef.current !== "ended") {
+          setTimeout(() => void endCallInternal(callId), 0);
+        }
+      });
+
+      const statsInterval = setInterval(async () => {
+        try {
+          const stats = await pc.getStats();
+          let s = 0, r = 0;
+          stats.forEach((report) => {
+            if (report.type === "outbound-rtp" && typeof (report as {bytesSent?: number}).bytesSent === "number") s += (report as {bytesSent: number}).bytesSent;
+            if (report.type === "inbound-rtp" && typeof (report as {bytesReceived?: number}).bytesReceived === "number") r += (report as {bytesReceived: number}).bytesReceived;
+          });
+          setLiveBytesSent(s);
+          setLiveBytesReceived(r);
+        } catch { /* ignore */ }
+      }, 2000);
+
+      (pc as PeerWithCleanup)._cleanup = () => {
+        unsubCaller();
+        unsubCall();
+        clearInterval(statsInterval);
+      };
+
+      router.push(`/call/${callId}`);
     } catch (err) {
-      console.warn("endCall error updating Firestore", err);
-    } finally {
-      setCallStatus("ended");
-      setCallData(null);
+      console.error("acceptCall failed:", err);
     }
   }
 
+  // Internal: tears down and writes stats, does NOT navigate.
+  async function endCallInternal(callId?: string) {
+    const id = callId ?? callData?.id;
+    teardown();
+    updateCallStatus("ended");
+    setCallData(null);
 
+    if (!id) return;
+    try {
+      const snap = await getDoc(doc(db, "calls", id));
+      const existing = (snap.exists() ? snap.data() : {}) as Record<string, unknown>;
+      const s = Math.max(Number(existing.bytesSent ?? 0), liveBytesSentRef.current);
+      const r = Math.max(Number(existing.bytesReceived ?? 0), liveBytesReceivedRef.current);
 
+      const payload: Record<string, unknown> = {
+        endedAt: serverTimestamp(),
+        bytesSent: s,
+        bytesReceived: r,
+        totalBytes: s + r,
+      };
 
+      const startedAt = existing.startedAt as { toDate?: () => Date } | undefined;
+      if (startedAt?.toDate) {
+        payload.durationSeconds = Math.max(0, Math.floor((Date.now() - startedAt.toDate().getTime()) / 1000));
+      }
 
-  // Listen for incoming calls (anywhere in app/layout we can also rely on this)
+      await updateDoc(doc(db, "calls", id), payload);
+    } catch (err) {
+      console.warn("endCallInternal Firestore error", err);
+    }
+  }
+
+  // Public: also navigates away.
+  async function endCall(callId?: string, bytesSent?: number, bytesReceived?: number) {
+    // Override refs with explicit values if provided (from call page).
+    if (bytesSent !== undefined) liveBytesSentRef.current = bytesSent;
+    if (bytesReceived !== undefined) liveBytesReceivedRef.current = bytesReceived;
+    await endCallInternal(callId);
+  }
+
+  async function rejectCall(callId: string) {
+    await updateDoc(doc(db, "calls", callId), {
+      endedAt: serverTimestamp(),
+      wasAutoEnded: false,
+      accepted: false,
+    }).catch(console.warn);
+    updateCallStatus("idle");
+    setCallData(null);
+  }
+
+  async function cancelCall(callId: string) {
+    // Clean up peer/media first so the auto-cancel timer doesn't also fire.
+    peerRef.current?._cleanup?.();
+    teardown();
+    updateCallStatus("ended");
+    setCallData(null);
+    await updateDoc(doc(db, "calls", callId), {
+      canceledAt: serverTimestamp(),
+      endedAt: serverTimestamp(),
+      wasAutoEnded: false,
+    }).catch(console.warn);
+  }
+
+  // Watch incoming calls for the callee.
+  // IMPORTANT: only update callData/status when NOT already in an active call.
   useEffect(() => {
     if (!user) return;
 
@@ -299,17 +454,17 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     );
 
     const unsub = onSnapshot(q, (snap) => {
-      const activeCalls = snap.docs.filter(doc => !doc.data().endedAt);
+      // Ignore incoming call events once we're accepted/calling — don't clobber active call state.
+      if (callStatusRef.current === "accepted" || callStatusRef.current === "calling") return;
+
+      const activeCalls = snap.docs.filter((d) => !d.data().endedAt);
       if (activeCalls.length > 0) {
         const docSnap = activeCalls[0];
-        const data = docSnap.data() as CallRecord;
-        setCallData({ ...data, id: docSnap.id });
-        setCallStatus("ringing");
-      } else {
-        if (callStatus === "ringing") {
-          setCallData(null);
-          setCallStatus("idle");
-        }
+        setCallData({ ...docSnap.data() as CallRecord, id: docSnap.id });
+        updateCallStatus("ringing");
+      } else if (callStatusRef.current === "ringing") {
+        setCallData(null);
+        updateCallStatus("idle");
       }
     }, (err) => {
       console.error("incoming call snapshot error:", err);
@@ -318,134 +473,17 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     return () => unsub();
   }, [user]);
 
-  // cleanup on unmount/reload — tries to mark ended if there's an active call started by this client
+  // Cleanup on tab close.
   useEffect(() => {
-    const handler = async () => {
-      if (callData && !callData.endedAt) {
-        await updateDoc(doc(db, "calls", callData.id), { endedAt: serverTimestamp(), wasAutoEnded: true }).catch(() => { });
+    const handler = () => {
+      if (callData?.id && !callData.endedAt) {
+        navigator.sendBeacon(`/api/noop`); // keepalive hint
+        updateDoc(doc(db, "calls", callData.id), { endedAt: serverTimestamp(), wasAutoEnded: true }).catch(() => {});
       }
     };
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
   }, [callData]);
-
-  // acceptCall: callee tarafı (kabul ettiğinde çalıştırılır)
-  async function acceptCall(callId: string) {
-    if (!user) throw new Error("Not authenticated");
-
-    try {
-      const callRef = doc(db, "calls", callId);
-      const callSnap = await getDoc(callRef);
-      if (!callSnap.exists()) throw new Error("Call doc not found");
-      const data = callSnap.data() as CallRecord;
-
-      // mark accepted
-      await updateDoc(callRef, { accepted: true, acceptedAt: serverTimestamp() });
-
-      // build pc
-      const pc = createPeerConnection();
-      peerRef.current = pc;
-
-      try {
-        if (localRef.current) localRef.current.getTracks().forEach((t) => t.stop());
-        const s = await navigator.mediaDevices.getUserMedia({ video: videoEnabled, audio: audioEnabled });
-        localRef.current = s;
-        setLocalStream(s);
-        s.getTracks().forEach((t) => pc.addTrack(t, s));
-      } catch (err) {
-        console.error("getUserMedia failed for callee", err);
-        return;
-      }
-
-      const callerCandidates = collection(callRef, "callerCandidates");
-      const calleeCandidates = collection(callRef, "calleeCandidates");
-
-      // ICE -> calleeCandidates
-      pc.onicecandidate = (ev) => {
-        if (!ev.candidate) return;
-        console.log("Callee ICE candidate oluşturuldu:", ev.candidate);
-        addDoc(calleeCandidates, ev.candidate.toJSON())
-          .then(() => console.log("Callee ICE candidate Firestore'a eklendi"))
-          .catch((err) => console.warn("Callee ICE candidate eklenirken hata:", err));
-      };
-
-      // set remote description from offer
-      if (!data.offer) {
-        console.error("No offer in call doc");
-        return;
-      }
-      await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
-
-      // create answer, setLocalDescription, write answer
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      await updateDoc(callRef, { answer: { type: answer.type, sdp: answer.sdp } });
-
-      // listen for callerCandidates and add them
-      const unsubCallerCandidates = onSnapshot(callerCandidates, (snap) => {
-        snap.docChanges().forEach((chg) => {
-          if (chg.type === "added") {
-            pc.addIceCandidate(new RTCIceCandidate(chg.doc.data())).catch(console.warn);
-          }
-        });
-      });
-
-      // Also listen for call doc changes
-      const unsubCall = onSnapshot(callRef, (snap) => {
-        const data = snap.data();
-        if (!data) return;
-
-        if (data.answer && pc && !pc.currentRemoteDescription) {
-          pc.setRemoteDescription(new RTCSessionDescription(data.answer)).catch(console.warn);
-        }
-
-        if (data.accepted) setCallStatus("accepted");
-
-        if (data.endedAt) {
-          // Karşı taraf bitirmiş, biz de hemen kendi endCall'imizi çalıştırıyoruz
-          endCall(callRef.id, liveBytesSent, liveBytesReceived);
-          setCallStatus("ended");
-        }
-      });
-
-      // stats
-      const statsInterval = setInterval(async () => {
-        try {
-          const stats = await pc.getStats();
-          let s = 0,
-            r = 0;
-          stats.forEach((report) => {
-            if (report.type === "outbound-rtp" && "bytesSent" in report && typeof report.bytesSent === "number")
-              s += report.bytesSent;
-            if (report.type === "inbound-rtp" && "bytesReceived" in report && typeof report.bytesReceived === "number")
-              r += report.bytesReceived;
-          });
-          setLiveBytesSent(s);
-          setLiveBytesReceived(r);
-        } catch (e) { console.warn("Error getting stats:", e);}
-      }, 2000);
-
-      const cleanup = () => {
-        unsubCallerCandidates();
-        unsubCall();
-        clearInterval(statsInterval);
-      };
-      (pc as PeerWithCleanup)._cleanup = cleanup;
-
-      // Başarılı olursa yönlendir
-      router.push(`/call/${callId}`);
-    } catch (err) {
-      console.error("acceptCall failed:", err);
-      // İstersen burada kullanıcıya hata mesajı gösterebilirsin
-    }
-  }
-
-  // rejectCall: callee tarafı (çağrıyı reddeder)
-  async function rejectCall(callId: string) {
-    const callRef = doc(db, "calls", callId);
-    await updateDoc(callRef, { endedAt: serverTimestamp(), wasAutoEnded: false, accepted: false });
-    setCallStatus("ended");
-  }
 
   return (
     <CallContext.Provider
@@ -455,16 +493,15 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         callStatus,
         liveBytesSent,
         liveBytesReceived,
-        startCall: async (calleeUid: string) => {
-          await startCall(calleeUid);
-        },
-        acceptCall: async (callId: string) => await acceptCall(callId),
-        rejectCall: async (callId: string) => await rejectCall(callId),
-        endCall: async (callId?: string) => await endCall(callId),
+        startCall,
+        acceptCall,
+        rejectCall,
+        cancelCall,
+        endCall,
         localStream,
         remoteStream,
-        setVideoEnabled: (b: boolean) => _setVideoEnabled(b),
-        setAudioEnabled: (b: boolean) => _setAudioEnabled(b),
+        setVideoEnabled,
+        setAudioEnabled,
       }}
     >
       {children}

@@ -4,8 +4,20 @@ import { useEffect } from "react"
 import { GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "firebase/auth"
 import { auth } from "@/lib/firebase"
 import { createUserProfileIfNotExists } from "@/lib/user"
+import { useLanguage } from "@/context/LanguageContext"
 
 export function AuthButton() {
+  const { language } = useLanguage()
+  const text = language === "tr"
+    ? {
+        login: "Giris Yap (Google)",
+        logout: "Cikis Yap",
+      }
+    : {
+        login: "Log In (Google)",
+        logout: "Log Out",
+      }
+
   const handleLogin = async () => {
     const provider = new GoogleAuthProvider()
     const result = await signInWithPopup(auth, provider)
@@ -35,10 +47,10 @@ export function AuthButton() {
   return (
     <div className="p-4">
       <button onClick={handleLogin} className="px-4 py-2 bg-blue-500 text-white rounded">
-        Giriş Yap (Google)
+        {text.login}
       </button>
       <button onClick={handleLogout} className="px-4 py-2 bg-gray-500 text-white rounded ml-2">
-        Çıkış Yap
+        {text.logout}
       </button>
     </div>
   )

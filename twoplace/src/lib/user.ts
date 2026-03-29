@@ -1,9 +1,8 @@
-import { auth, db } from "./firebase"
+import { db } from "./firebase"
 import { doc, getDoc, setDoc, serverTimestamp} from "firebase/firestore"
 import { Timestamp } from "firebase/firestore"
 import { User } from "firebase/auth"
 import type { UserProfile } from "./types"
-// lib/user.ts
 export async function createUserProfileIfNotExists(user: User) {
   const userRef = doc(db, "users", user.uid);
   const snapshot = await getDoc(userRef);
@@ -29,8 +28,7 @@ export async function createUserProfileIfNotExists(user: User) {
   }
 }
 
-
-// helper function to get user display name from UID
+// Look up display name by uid, fall back to username.
 export async function getUserDisplayNameOrUserNameFromUid(uid: string | undefined): Promise<string> {
   if (!uid) {
     return "Unknown User";
